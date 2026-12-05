@@ -13,15 +13,74 @@ const BLM_QUERY: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/
 const BLM_MAP: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Management_Ownership_Dissolve/MapServer/export";
 const ESRI_BASE: &str = "https://services.arcgisonline.com/arcgis/rest/services/World_Topo_Map/MapServer/export";
 
+//
+// Structs
+//
+
 #[derive(Deserialize)]
 struct BlmInfo {
     count: u32,
 }
 
 #[derive(Deserialize)]
-struct BoundingBox {
-    bbox: String,
+#[serde(default)]
+struct Bbox {
+    xmin: f64,
+    ymin: f64,
+    xmax: f64,
+    ymax: f64,
 }
+impl Default for Bbox {
+    fn default() -> Self {
+        Self { 
+            xmin: -124.7,
+            ymin: 41.9,
+            xmax: -116.4,
+            ymax: 46.3,
+        }
+    }
+}
+impl Bbox {
+    fn pan(&self, dx: f64, dy: f64) -> Bbox {
+        let center_x = self.xmin + ( (self.xmax - self.xmin) / 2.0 );
+        let center_y = self.ymin + ( (self.ymax - self.ymin) / 2.0 );
+        let width = 2.0 * (self.xmax - center_x);
+        let height = 2.0 * (self.ymax - center_y);
+        Self {
+            xmin: self.xmin + (dx * width),
+            ymin: self.ymin + (dy * height),
+            xmax: self.xmax + (dx * width),
+            ymax: self.ymax + (dy * height),
+        }
+    }
+
+    fn zoom(&self, factor: f64) -> Bbox {
+        let center_x = self.xmin + ( (self.xmax - self.xmin) / 2.0 );
+        let center_y = self.ymin + ( (self.ymax - self.ymin) / 2.0 );
+        let new_half_width = factor * (self.xmax - center_x);
+        let new_half_height = factor * (self.ymax - center_y);
+
+        Self {
+            xmin: center_x - new_half_width,
+            ymin: center_y - new_half_height,
+            xmax: center_x + new_half_width,
+            ymax: center_y + new_half_height,
+        }
+    }
+    
+    fn to_query(&self) -> String {
+        format!("xmin={}&amp;ymin={}&amp;xmax={}&amp;ymax={}",
+            self.xmin,
+            self.ymin,
+            self.xmax,
+            self.ymax
+        )
+    }
+}
+
+//
+// Main
+//
 
 #[tokio::main]
 async fn main() {
@@ -38,6 +97,10 @@ async fn main() {
     axum::serve(listener, app).await.unwrap()
     
 }   
+
+//
+// Functions
+//
 
 async fn root() -> &'static str {
     "response"
@@ -62,9 +125,10 @@ async fn count_handler() -> Result<String, (StatusCode, String)> {
     Ok(format!("BLM count: {}", info.count))
 }
 
-async fn fetch_blm_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
+async fn fetch_blm_map(bbox: &Bbox) -> Result<Bytes, reqwest::Error> {
+    let bounds = format!("{},{},{},{}", bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax);
     let params = [
-        ("bbox", bbox),
+        ("bbox", bounds.as_str()),
         ("bboxSR", "4326"),
         ("imageSR", "3857"),
         ("size", "800,600"),
@@ -82,14 +146,15 @@ async fn fetch_blm_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
         .bytes().await
 }
 
-async fn map_handler(Query(params): Query<BoundingBox>) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_blm_map(&params.bbox).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+async fn map_handler(Query(params): Query<Bbox>) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_blm_map(&params).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-async fn fetch_base_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
+async fn fetch_base_map(bbox: &Bbox) -> Result<Bytes, reqwest::Error> {
+    let bounds = format!("{},{},{},{}", bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax);
     let params = [
-        ("bbox", bbox),
+        ("bbox", bounds.as_str()),
         ("bboxSR", "4326"),
         ("imageSR", "3857"),
         ("size", "800,600"),
@@ -104,13 +169,21 @@ async fn fetch_base_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
         .bytes().await
 }
 
-async fn base_handler(Query(params): Query<BoundingBox>) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_base_map(&params.bbox).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+async fn base_handler(Query(params): Query<Bbox>) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_base_map(&params).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-async fn map_page() -> Html<&'static str> {
-    Html(r#"
+async fn map_page(Query(bbox): Query<Bbox>) -> Html<String> {
+    let here = bbox.to_query();
+    let north = bbox.pan(0.0, 0.5).to_query();
+    let south = bbox.pan(0.0, -0.5).to_query();
+    let east = bbox.pan(0.5, 0.0).to_query();
+    let west = bbox.pan(-0.5, 0.0).to_query();
+    let zoom_in = bbox.zoom(0.5).to_query();
+    let zoom_out = bbox.zoom(2.0).to_query();
+
+    Html(format!(r#"
     <!DOCTYPE html>
     <html lang="en">
     <head>
@@ -118,21 +191,33 @@ async fn map_page() -> Html<&'static str> {
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Rumbo</title>
       <style>
-        body { font-family: system-ui, sans-serif; margin: 1rem; }
-        .map { position: relative; display: inline-block; max-width: 100%; }
-        .map img { display: block; max-width: 100%; height: auto; }
-        .map .overlay { position: absolute; top: 0; left: 0; width: 100%; opacity: 0.6; }
-        .credit { font-size: 0.8rem; color: #555; }
+        body {{ font-family: system-ui, sans-serif; margin: 1rem; }}
+        .map {{ position: relative; display: inline-block; max-width: 100%; }}
+        .map img {{ display: block; max-width: 100%; height: auto; }}
+        .map .overlay {{ position: absolute; top: 0; left: 0; width: 100%; opacity: 0.6; }}
+        .controls {{ display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }}
+        .controls a {{ padding: 0.5rem 0.9rem; border: 1px solid #999; border-radius: 0.4rem;
+                       text-decoration: none; color: #222; background: #f4f4f4; }}
+        .credit {{ font-size: 0.8rem; color: #555; }}
       </style>
     </head>
     <body>
       <h1>Rumbo</h1>
+      <nav class="controls">
+        <a href="/map?{west}">&larr; West</a>
+        <a href="/map?{north}">&uarr; North</a>
+        <a href="/map?{south}">&darr; South</a>
+        <a href="/map?{east}">East &rarr;</a>
+        <a href="/map?{zoom_in}">+ Zoom in</a>
+        <a href="/map?{zoom_out}">&minus; Zoom out</a>
+        <a href="/map">Reset</a>
+      </nav>
       <div class="map">
-        <img src="/base.png" alt="Topographic base map">
-        <img class="overlay" src="/map.png" alt="BLM-managed land">
+        <img src="/base.png?{here}" alt="Topographic base map">
+        <img class="overlay" src="/map.png?{here}" alt="BLM-managed land">
       </div>
       <p class="credit">Base map: Esri and its data providers. Land status: Bureau of Land Management.</p>
     </body>
     </html>
-    "#)
+    "#))
 }
