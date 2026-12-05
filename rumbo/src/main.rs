@@ -2,7 +2,7 @@ use axum::{
     Router,
     body::Bytes,
     http::{StatusCode, header},
-    response::IntoResponse,
+    response::{IntoResponse, Html},
     routing::get,
 };
 use serde::Deserialize;
@@ -23,7 +23,8 @@ async fn main() {
         .route("/", get(root))
         .route("/count", get(count_handler))
         .route("/map.png", get(map_handler))
-        .route("/base.png", get(base_handler));
+        .route("/base.png", get(base_handler))
+        .route("/map", get(map_page));
     
     let listener = tokio::net::TcpListener::bind(ADDR).await.unwrap();
     println!("listening on {}", ADDR);
@@ -102,3 +103,30 @@ async fn base_handler() -> Result<impl IntoResponse, (StatusCode, String)> {
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
+async fn map_page() -> Html<&'static str> {
+    Html(r#"
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Rumbo</title>
+      <style>
+        body { font-family: system-ui, sans-serif; margin: 1rem; }
+        .map { position: relative; display: inline-block; max-width: 100%; }
+        .map img { display: block; max-width: 100%; height: auto; }
+        .map .overlay { position: absolute; top: 0; left: 0; width: 100%; opacity: 0.6; }
+        .credit { font-size: 0.8rem; color: #555; }
+      </style>
+    </head>
+    <body>
+      <h1>Rumbo</h1>
+      <div class="map">
+        <img src="/base.png" alt="Topographic base map">
+        <img class="overlay" src="/map.png" alt="BLM-managed land">
+      </div>
+      <p class="credit">Base map: Esri and its data providers. Land status: Bureau of Land Management.</p>
+    </body>
+    </html>
+    "#)
+}
