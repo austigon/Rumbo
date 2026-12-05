@@ -3,6 +3,7 @@ use axum::{
     body::Bytes,
     http::{StatusCode, header},
     response::{IntoResponse, Html},
+    extract::Query,
     routing::get,
 };
 use serde::Deserialize;
@@ -15,6 +16,11 @@ const ESRI_BASE: &str = "https://services.arcgisonline.com/arcgis/rest/services/
 #[derive(Deserialize)]
 struct BlmInfo {
     count: u32,
+}
+
+#[derive(Deserialize)]
+struct BoundingBox {
+    bbox: String,
 }
 
 #[tokio::main]
@@ -56,9 +62,9 @@ async fn count_handler() -> Result<String, (StatusCode, String)> {
     Ok(format!("BLM count: {}", info.count))
 }
 
-async fn fetch_blm_map() -> Result<Bytes, reqwest::Error> {
+async fn fetch_blm_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
     let params = [
-        ("bbox", "-121.5,43.5,-120.5,44.2"),
+        ("bbox", bbox),
         ("bboxSR", "4326"),
         ("imageSR", "3857"),
         ("size", "800,600"),
@@ -76,14 +82,14 @@ async fn fetch_blm_map() -> Result<Bytes, reqwest::Error> {
         .bytes().await
 }
 
-async fn map_handler() -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_blm_map().await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+async fn map_handler(Query(params): Query<BoundingBox>) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_blm_map(&params.bbox).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-async fn fetch_base_map() -> Result<Bytes, reqwest::Error> {
+async fn fetch_base_map(bbox: &str) -> Result<Bytes, reqwest::Error> {
     let params = [
-        ("bbox", "-121.5,43.5,-120.5,44.2"),
+        ("bbox", bbox),
         ("bboxSR", "4326"),
         ("imageSR", "3857"),
         ("size", "800,600"),
@@ -98,8 +104,8 @@ async fn fetch_base_map() -> Result<Bytes, reqwest::Error> {
         .bytes().await
 }
 
-async fn base_handler() -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_base_map().await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+async fn base_handler(Query(params): Query<BoundingBox>) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_base_map(&params.bbox).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
