@@ -15,6 +15,8 @@ const ADDR: &str = "127.0.0.1:3000";
 const BLM_QUERY: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Management_Ownership_Dissolve/MapServer/0/query";
 const BLM_MAP: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Management_Ownership_Dissolve/MapServer/export";
 const ESRI_BASE: &str = "https://services.arcgisonline.com/arcgis/rest/services/World_Topo_Map/MapServer/export";
+const BLM_OWNERSHIP: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Ownership/MapServer/0/query";
+
 
 // Static map size constraints
 const MAP_W: f64 = 800.0;
@@ -110,6 +112,31 @@ impl Bbox {
     }
 }
 
+#[derive(Deserialize, Debug)]
+struct QueryResponse {
+    features: Vec<Feature>,
+}
+
+
+#[derive(Deserialize, Debug)]
+struct Feature {
+    attributes: Ownership,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct Ownership {
+    property_status: Option<String>,
+    federal_status: Option<String>,
+    juris_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Point {
+    lon: f64,
+    lat: f64,
+}
+
 //
 // Main
 //
@@ -124,6 +151,7 @@ async fn main() {
         .route("/map.png", get(map_handler))
         .route("/base.png", get(base_handler))
         .route("/map", get(map_page))
+        .route("/lookup", get(lookup_handler))
         .with_state(client);
     
     let listener = tokio::net::TcpListener::bind(ADDR).await.unwrap();
@@ -203,6 +231,61 @@ async fn fetch_base_map(bbox: &Bbox, client: &reqwest::Client) -> Result<Bytes, 
 async fn base_handler(Query(params): Query<Bbox>, State(client): State<reqwest::Client>) -> Result<impl IntoResponse, (StatusCode, String)> {
     let png = fetch_base_map(&params, &client).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
+}
+
+async fn fetch_ownership(client: &reqwest::Client, lon: f64, lat: f64) -> Result<QueryResponse, reqwest::Error> {
+    let coords = format!("{},{}", lon, lat);
+    let params = [
+        ("geometry", coords.as_str()),
+        ("geometryType", "esriGeometryPoint"),
+        ("inSR", "4326"),
+        ("spatialRel", "esriSpatialRelIntersects"),
+        ("outFields", "PROPERTY_STATUS,FEDERAL_STATUS,JURIS_NAME"),
+        ("returnGeometry", "false"),
+        ("f", "json"),
+    ];
+
+    client.get(BLM_OWNERSHIP)
+        .query(&params)
+        .send().await?
+        .json().await
+}
+
+async fn lookup_handler(Query(Point { lon, lat }): Query<Point>, State(client): State<reqwest::Client>) -> Result<String, (StatusCode, String)> {
+    let response = fetch_ownership(&client, lon, lat).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+    Ok(format!("{:?}", response))
+}
+
+fn agency_name(code: &str) -> &str {
+    match code {
+        "BLM" => "Bureau of Land Management",
+        "USFS" => "U.S. Forest Service",
+        "NPS" => "National Park Service",
+        "FWS" => "U.S. Fish and Wildlife Service",
+        "BR" => "Bureau of Reclamation",
+        "BIA" => "Bureau of Indian Affairs",
+        "COE" => "Corps of Engineers",
+        "DOD" => "Department of Defense",
+        "WATER" => "Water",
+        "ST" => "State of Oregon",
+        "PV" => "Private",
+        _ => code,
+    }
+}
+
+fn land_origin(code: &str) -> &str {
+    match code {
+        "PD" => "Original public domain",
+        "OC" => "Revested Oregon & California Railroad lands",
+        "CB" => "Revested Coos Bay Wagon Road lands",
+        "AQ" => "Other land acquisitions",
+        "LWCF" => "Acquired with the Land and Water Conservation Fund",
+        "LU" => "Land Utilization Projects",
+        "HST" => "Historic state lands",
+        "IAF" | "IAT" => "Indian fee / trust lands",
+        "UND" => "Undetermined ownership",
+        _ => code,
+    }
 }
 
 async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>) -> Html<String> {
