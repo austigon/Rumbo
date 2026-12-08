@@ -76,3 +76,70 @@ impl Bbox {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    
+    //  needed for testing float equality with slightly lower precision
+    fn close_enough(a: f64, b: f64) -> bool {
+        let diff = a - b;
+        diff.abs() < 0.0000000001
+    }
+    #[test]
+    fn test_helper() {
+        assert!(!close_enough(1.0, 100.0));
+        assert!(close_enough(1.0, 1.0));
+    }
+
+    #[test]
+    fn test_zoom() {
+        let orig_box = Bbox { xmin: 0.0, ymin: 0.0, xmax: 10.0, ymax: 10.0 };
+
+        let test_box = orig_box.zoom(0.5);
+
+        assert!(close_enough(test_box.xmin, 2.5));
+        assert!(close_enough(test_box.ymin, 2.5));
+        assert!(close_enough(test_box.xmax, 7.5));
+        assert!(close_enough(test_box.ymax, 7.5));
+    }
+
+    #[test]
+    fn test_pan() {
+        let orig_box = Bbox { xmin: 0.0, ymin: 0.0, xmax: 10.0, ymax: 10.0 };
+
+        let test_box = orig_box.pan(0.5, 0.0);
+
+        assert!(close_enough(test_box.xmin, 5.0));
+        assert!(close_enough(test_box.ymin, 0.0));
+        assert!(close_enough(test_box.xmax, 15.0));
+        assert!(close_enough(test_box.ymax, 10.0));
+    }
+
+    #[test]
+    fn test_recenter_middle() {
+        let orig_box = Bbox { xmin: 0.0, ymin: 0.0, xmax: 10.0, ymax: 10.0 };
+
+        let test_box = orig_box.recenter(MAP_W / 2.0, MAP_H / 2.0);
+
+        assert!(close_enough(test_box.xmin, 0.0));
+        assert!(close_enough(test_box.ymin, 0.0));
+        assert!(close_enough(test_box.xmax, 10.0));
+        assert!(close_enough(test_box.ymax, 10.0));
+    }
+
+    #[test]
+    fn test_recenter_topleft() {
+        let orig_box = Bbox { xmin: 0.0, ymin: 0.0, xmax: 10.0, ymax: 10.0 };
+
+        let test_box = orig_box.recenter(0.0, 0.0);
+
+        assert!(close_enough(test_box.xmin, -5.0));
+        assert!(close_enough(test_box.ymin, 5.0));
+        assert!(close_enough(test_box.xmax, 5.0));
+        assert!(close_enough(test_box.ymax, 15.0));
+        
+    }
+    
+
+}

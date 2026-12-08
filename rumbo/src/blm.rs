@@ -131,3 +131,23 @@ fn land_origin(code: &str) -> &str {
         _ => code,
     }
 }
+
+// Tests
+#[cfg(test)] 
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_agency_name() {
+        assert_eq!(agency_name("BLM"), "Bureau of Land Management");
+        assert_eq!(agency_name("XYZ"), "XYZ");
+    }
+
+    #[test]
+    fn test_land_origin() {
+        assert_eq!(land_origin("PD"), "Original public domain");
+        assert_eq!(land_origin("IAT"), "Indian fee / trust lands");
+        assert_eq!(land_origin("IAF"), "Indian fee / trust lands");
+        assert_eq!(land_origin("XYZ"), "XYZ");
+    }
+}
