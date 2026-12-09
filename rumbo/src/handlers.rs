@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::bbox::Bbox;
-use crate::blm::{fetch_blm_count, fetch_blm_map, fetch_base_map, fetch_ownership};
+use crate::blm::{fetch_blm_count, fetch_blm_map, fetch_base_map, fetch_ownership, LandInfo};
 
 #[derive(Deserialize)]
 pub struct Click {
@@ -20,6 +20,40 @@ pub struct Click {
 pub struct Point {
     lon: f64,
     lat: f64,
+}
+
+// Lookup panel HTML
+
+const RULES_HTML: &str = r#"
+  <div class="rules">
+    <h3>Dispersed camping on BLM land</h3>
+    <ul>
+      <li>Generally allowed unless posted "Closed to Camping."</li>
+      <li>Stay up to 14 days in any 28-day period, then move at least 25 miles.</li>
+      <li>At developed recreation sites, camp only in designated sites.</li>
+      <li>Check current <a href="https://www.blm.gov/orwafire">fire restrictions</a> before you go.</li>
+    </ul>
+    <p class="caveat">BLM land isn't always reachable by public road. It can be surrounded by private land, so confirm legal access before you go.</p>
+  </div>"#;
+
+const LOOKUP_FAILED_HTML: &str = r#"<section class="lookup"><p>Lookup unavailable right now. The map still works; try again shortly.</p></section>"#;
+
+fn found_html(lon: f64, lat: f64, agency: &str, place: &str, origin: &str, rules: &str) -> String {
+    format!(r#"
+<section class="lookup">
+  <h2>{agency}</h2>
+  <p class="coords">{lat:.5}, {lon:.5}</p>
+  <dl>
+    <dt>Place</dt><dd>{place}</dd>
+    <dt>Land origin</dt><dd>{origin}</dd>
+  </dl>
+  {rules}
+  <p class="note">Location is approximate. Zoom in before clicking for a more precise lookup.</p>
+</section>"#)
+}
+
+fn not_found_html(lon: f64, lat: f64) -> String {
+    format!(r#"<section class="lookup"><p>No land record found at {lat:.5}, {lon:.5}.</p></section>"#)
 }
 
 pub async fn root() -> &'static str {
@@ -46,12 +80,35 @@ pub async fn lookup_handler(Query(Point { lon, lat }): Query<Point>, State(clien
     Ok(format!("{:?}", response))
 }
 
-pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>) -> Html<String> {
-    let bbox = if let (Some(x), Some(y)) = (click.x, click.y) {
-        bbox.recenter(x, y)
+fn land_panel(lon: f64, lat: f64, info: Option<&LandInfo> ) -> String {
+    match info {
+        Some(info) => {
+            let place = info.place.as_deref().unwrap_or("Unnamed");
+            let origin = info.origin.as_deref().unwrap_or("Unknown");
+            let rules = if info.is_blm { RULES_HTML } else { "" };
+
+            found_html( lon, lat, &info.agency, place, origin, rules)
+        },
+        None => not_found_html(lon, lat),
+    }
+}
+
+pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>, State(client): State<reqwest::Client>) -> Html<String> {
+    let (bbox, panel) = if let (Some(x), Some(y)) = (click.x, click.y) {
+        let new_box = bbox.recenter(x, y);
+        let (lon, lat) = new_box.center();
+        let result = fetch_ownership(&client, lon, lat).await;
+        let panel = match result {
+            Ok(response) => land_panel(lon, lat, response.land_info().as_ref()),
+            Err(err) => {
+                eprintln!("lookup failed: {err}");
+                LOOKUP_FAILED_HTML.to_string()
+            }
+        };
+        (new_box, panel)
     }
     else {
-        bbox
+        (bbox, String::new())
     };
 
     let here = bbox.to_query();
@@ -80,6 +137,15 @@ pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>) -> H
         .controls a {{ padding: 0.5rem 0.9rem; border: 1px solid #999; border-radius: 0.4rem;
                        text-decoration: none; color: #222; background: #f4f4f4; }}
         .credit {{ font-size: 0.8rem; color: #555; }}
+        .lookup {{ margin-top: 1rem; padding: 0.75rem 1rem; border: 1px solid #ccc; border-radius: 0.4rem; max-width: 800px; }}
+        .lookup h2 {{ margin: 0 0 0.25rem; font-size: 1.2rem; }}
+        .lookup .coords {{ font-family: ui-monospace, monospace; color: #555; margin: 0 0 0.5rem; }}
+        .lookup dl {{ display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.5rem 0; }}
+        .lookup dt {{ font-weight: 600; }}
+        .lookup dd {{ margin: 0; }}
+        .rules {{ background: #eef6ee; border-left: 4px solid #3a7d44; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }}
+        .rules h3 {{ margin: 0 0 0.25rem; font-size: 1rem; }}
+        .caveat, .note {{ font-size: 0.85rem; color: #555; }}
       </style>
     </head>
     <body>
@@ -101,6 +167,7 @@ pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>) -> H
             <input type="image" name="click" src="/base.png?{here}" width="800" height="600" alt="Topographic base map; click to recenter">
             <img class="overlay" src="/map.png?{here}" alt="BLM-managed land">
         </form>
+      {panel}
       <p class="credit">Base map: Esri and its data providers. Land status: Bureau of Land Management.</p>
     </body>
     </html>
