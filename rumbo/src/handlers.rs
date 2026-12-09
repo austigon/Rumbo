@@ -1,13 +1,19 @@
+//! The website itself: one Axum handler per route, plus the HTML for the map
+//! page and the "who manages this spot?" panel.
+
 use axum::{
     extract::{Query, State},
     http::{StatusCode, header},
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Redirect},
 };
 use serde::Deserialize;
 
-use crate::bbox::Bbox;
+use crate::bbox::{Bbox, MAP_H, MAP_W};
 use crate::blm::{LandInfo, fetch_base_map, fetch_blm_count, fetch_blm_map, fetch_ownership};
 
+/// Where the user clicked on the map image, in pixels. The browser sends these
+/// as `click.x`/`click.y` when an `<input type="image" name="click">` is clicked.
+/// Both are `None` on a normal page load.
 #[derive(Deserialize)]
 pub struct Click {
     #[serde(rename = "click.x")]
@@ -16,8 +22,7 @@ pub struct Click {
     y: Option<f64>,
 }
 
-// Lookup panel HTML
-
+/// Camping rules, shown only when the clicked spot is BLM land.
 const RULES_HTML: &str = r#"
   <div class="rules">
     <h3>Dispersed camping on BLM land</h3>
@@ -30,8 +35,10 @@ const RULES_HTML: &str = r#"
     <p class="caveat">BLM land isn't always reachable by public road. It can be surrounded by private land, so confirm legal access before you go.</p>
   </div>"#;
 
+/// Shown in place of the panel when BLM couldn't be reached.
 const LOOKUP_FAILED_HTML: &str = r#"<section class="lookup"><p>Lookup unavailable right now. The map still works; try again shortly.</p></section>"#;
 
+/// Fills in the lookup panel for a spot with a land record.
 fn found_html(lon: f64, lat: f64, agency: &str, place: &str, origin: &str, rules: &str) -> String {
     format!(
         r#"
@@ -48,45 +55,53 @@ fn found_html(lon: f64, lat: f64, agency: &str, place: &str, origin: &str, rules
     )
 }
 
+/// The lookup panel for a spot with no land record (e.g. the ocean).
 fn not_found_html(lon: f64, lat: f64) -> String {
     format!(
         r#"<section class="lookup"><p>No land record found at {lat:.5}, {lon:.5}.</p></section>"#
     )
 }
 
-pub async fn root() -> &'static str {
-    "response"
+/// Turns an upstream fetch error into a 502, since it's their server that failed, not ours.
+fn bad_gateway(err: reqwest::Error) -> (StatusCode, String) {
+    (StatusCode::BAD_GATEWAY, err.to_string())
 }
 
+/// `/`: nothing to see here yet, so send people to the map.
+pub async fn root() -> Redirect {
+    Redirect::to("/map")
+}
+
+/// `/count`: plain-text count of BLM polygons. A quick check that BLM is up.
 pub async fn count_handler(
     State(client): State<reqwest::Client>,
 ) -> Result<String, (StatusCode, String)> {
-    let info = fetch_blm_count(&client)
-        .await
-        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
+    let info = fetch_blm_count(&client).await.map_err(bad_gateway)?;
     Ok(format!("BLM count: {}", info.count))
 }
 
+/// `/map.png`: the transparent BLM land overlay for a bounding box.
 pub async fn map_handler(
     Query(params): Query<Bbox>,
     State(client): State<reqwest::Client>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_blm_map(&params, &client)
-        .await
-        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
+    let png = fetch_blm_map(&client, &params).await.map_err(bad_gateway)?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
+/// `/base.png`: the topo base map for a bounding box.
 pub async fn base_handler(
     Query(params): Query<Bbox>,
     State(client): State<reqwest::Client>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_base_map(&params, &client)
+    let png = fetch_base_map(&client, &params)
         .await
-        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
+        .map_err(bad_gateway)?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
+/// Picks the right panel for a lookup result: details (plus camping rules if
+/// it's BLM), or "nothing here".
 fn land_panel(lon: f64, lat: f64, info: Option<&LandInfo>) -> String {
     match info {
         Some(info) => {
@@ -100,6 +115,11 @@ fn land_panel(lon: f64, lat: f64, info: Option<&LandInfo>) -> String {
     }
 }
 
+/// `/map`: the main page. Shows the base map with BLM land on top, plus
+/// pan/zoom links.
+///
+/// Clicking the map recenters on that spot and looks up who manages it. If
+/// the lookup fails, the map still renders and the panel says so.
 pub async fn map_page(
     Query(bbox): Query<Bbox>,
     Query(click): Query<Click>,
@@ -180,7 +200,7 @@ pub async fn map_page(
             <input type="hidden" name="ymin" value="{ymin}">
             <input type="hidden" name="xmax" value="{xmax}">
             <input type="hidden" name="ymax" value="{ymax}">
-            <input type="image" name="click" src="/base.png?{here}" width="800" height="600" alt="Topographic base map; click to recenter">
+            <input type="image" name="click" src="/base.png?{here}" width="{MAP_W}" height="{MAP_H}" alt="Topographic base map; click to recenter">
             <img class="overlay" src="/map.png?{here}" alt="BLM-managed land">
         </form>
       {panel}
@@ -189,4 +209,38 @@ pub async fn map_page(
     </html>
     "#
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(is_blm: bool) -> LandInfo {
+        LandInfo {
+            agency: "Some Agency".to_string(),
+            origin: None,
+            place: None,
+            is_blm,
+        }
+    }
+
+    #[test]
+    fn test_land_panel_blm_shows_rules() {
+        let panel = land_panel(-117.5, 43.0, Some(&info(true)));
+        assert!(panel.contains("Dispersed camping"));
+        assert!(panel.contains("Unnamed"));
+        assert!(panel.contains("43.00000, -117.50000"));
+    }
+
+    #[test]
+    fn test_land_panel_non_blm_hides_rules() {
+        let panel = land_panel(-121.0, 43.8, Some(&info(false)));
+        assert!(!panel.contains("Dispersed camping"));
+    }
+
+    #[test]
+    fn test_land_panel_none() {
+        let panel = land_panel(-125.5, 44.0, None);
+        assert!(panel.contains("No land record"));
+    }
 }

@@ -1,18 +1,32 @@
+//! Map geometry: the lon/lat box the map is looking at, and the math for
+//! moving it around. No network stuff in here, just arithmetic.
+
 use serde::Deserialize;
 
-// Static map size constraints
+/// Width of the rendered map image, in pixels.
 pub const MAP_W: f64 = 800.0;
+/// Height of the rendered map image, in pixels.
 pub const MAP_H: f64 = 600.0;
 
+/// A bounding box in plain lon/lat degrees (EPSG:4326).
+///
+/// Comes straight from the query string (`?xmin=&ymin=&xmax=&ymax=`). Any
+/// missing fields fall back to [`Bbox::default`], which is all of Oregon.
 #[derive(Deserialize)]
 #[serde(default)]
 pub struct Bbox {
+    /// West edge (longitude).
     pub xmin: f64,
+    /// South edge (latitude).
     pub ymin: f64,
+    /// East edge (longitude).
     pub xmax: f64,
+    /// North edge (latitude).
     pub ymax: f64,
 }
+
 impl Default for Bbox {
+    /// Roughly the whole state of Oregon.
     fn default() -> Self {
         Self {
             xmin: -124.7,
@@ -22,62 +36,82 @@ impl Default for Bbox {
         }
     }
 }
+
 impl Bbox {
-    pub fn pan(&self, dx: f64, dy: f64) -> Bbox {
-        let center_x = self.xmin + ((self.xmax - self.xmin) / 2.0);
-        let center_y = self.ymin + ((self.ymax - self.ymin) / 2.0);
-        let width = 2.0 * (self.xmax - center_x);
-        let height = 2.0 * (self.ymax - center_y);
-        Self {
-            xmin: self.xmin + (dx * width),
-            ymin: self.ymin + (dy * height),
-            xmax: self.xmax + (dx * width),
-            ymax: self.ymax + (dy * height),
-        }
+    fn width(&self) -> f64 {
+        self.xmax - self.xmin
     }
 
-    pub fn zoom(&self, factor: f64) -> Bbox {
-        let center_x = self.xmin + ((self.xmax - self.xmin) / 2.0);
-        let center_y = self.ymin + ((self.ymax - self.ymin) / 2.0);
-        let new_half_width = factor * (self.xmax - center_x);
-        let new_half_height = factor * (self.ymax - center_y);
-
-        Self {
-            xmin: center_x - new_half_width,
-            ymin: center_y - new_half_height,
-            xmax: center_x + new_half_width,
-            ymax: center_y + new_half_height,
-        }
+    fn height(&self) -> f64 {
+        self.ymax - self.ymin
     }
 
-    pub fn recenter(&self, px: f64, py: f64) -> Bbox {
-        let center_x = self.xmin + ((self.xmax - self.xmin) / 2.0);
-        let center_y = self.ymin + ((self.ymax - self.ymin) / 2.0);
-        let width = 2.0 * (self.xmax - center_x);
-        let height = 2.0 * (self.ymax - center_y);
-
-        let clicked_longitude = self.xmin + ((px / MAP_W) * width);
-        let clicked_latitude = self.ymax - ((py / MAP_H) * height);
-
-        Self {
-            xmin: clicked_longitude - width / 2.0,
-            ymin: clicked_latitude - height / 2.0,
-            xmax: clicked_longitude + width / 2.0,
-            ymax: clicked_latitude + height / 2.0,
-        }
-    }
+    /// The middle of the box as `(lon, lat)`.
     pub fn center(&self) -> (f64, f64) {
-        let center_x = self.xmin + ((self.xmax - self.xmin) / 2.0);
-        let center_y = self.ymin + ((self.ymax - self.ymin) / 2.0);
-
-        (center_x, center_y)
+        (
+            self.xmin + self.width() / 2.0,
+            self.ymin + self.height() / 2.0,
+        )
     }
 
+    /// Slides the box by a fraction of its own size: `pan(0.5, 0.0)` moves
+    /// it half a screen east, `pan(0.0, -0.5)` half a screen south.
+    #[must_use]
+    pub fn pan(&self, dx: f64, dy: f64) -> Bbox {
+        let (w, h) = (self.width(), self.height());
+        Self {
+            xmin: self.xmin + dx * w,
+            ymin: self.ymin + dy * h,
+            xmax: self.xmax + dx * w,
+            ymax: self.ymax + dy * h,
+        }
+    }
+
+    /// Scales the box around its center. Under 1.0 zooms in, over 1.0 zooms out.
+    #[must_use]
+    pub fn zoom(&self, factor: f64) -> Bbox {
+        let (cx, cy) = self.center();
+        let half_w = factor * self.width() / 2.0;
+        let half_h = factor * self.height() / 2.0;
+        Self {
+            xmin: cx - half_w,
+            ymin: cy - half_h,
+            xmax: cx + half_w,
+            ymax: cy + half_h,
+        }
+    }
+
+    /// Moves the box so the clicked pixel `(px, py)` on the map image becomes
+    /// the new center. Size stays the same.
+    ///
+    /// Pixel y counts down from the top but latitude counts up, hence the flip.
+    /// The mapping is linear, so it ignores Web Mercator stretching. That's
+    /// close enough for recentering, but not survey-grade.
+    #[must_use]
+    pub fn recenter(&self, px: f64, py: f64) -> Bbox {
+        let (w, h) = (self.width(), self.height());
+        let lon = self.xmin + (px / MAP_W) * w;
+        let lat = self.ymax - (py / MAP_H) * h;
+        Self {
+            xmin: lon - w / 2.0,
+            ymin: lat - h / 2.0,
+            xmax: lon + w / 2.0,
+            ymax: lat + h / 2.0,
+        }
+    }
+
+    /// The box as a query string for links and `<img>` srcs. The `&`s come
+    /// out as `&amp;` so it can go straight into HTML attributes.
     pub fn to_query(&self) -> String {
         format!(
             "xmin={}&amp;ymin={}&amp;xmax={}&amp;ymax={}",
             self.xmin, self.ymin, self.xmax, self.ymax
         )
+    }
+
+    /// The box in ArcGIS's `bbox` parameter format: `xmin,ymin,xmax,ymax`.
+    pub fn to_arcgis(&self) -> String {
+        format!("{},{},{},{}", self.xmin, self.ymin, self.xmax, self.ymax)
     }
 }
 
@@ -175,5 +209,32 @@ mod tests {
 
         assert!(close_enough(orig_box.center().0, 5.0));
         assert!(close_enough(orig_box.center().1, 5.0));
+    }
+
+    #[test]
+    fn test_to_query() {
+        let b = Bbox {
+            xmin: -121.5,
+            ymin: 43.5,
+            xmax: -120.5,
+            ymax: 44.2,
+        };
+
+        assert_eq!(
+            b.to_query(),
+            "xmin=-121.5&amp;ymin=43.5&amp;xmax=-120.5&amp;ymax=44.2"
+        );
+    }
+
+    #[test]
+    fn test_to_arcgis() {
+        let b = Bbox {
+            xmin: -121.5,
+            ymin: 43.5,
+            xmax: -120.5,
+            ymax: 44.2,
+        };
+
+        assert_eq!(b.to_arcgis(), "-121.5,43.5,-120.5,44.2");
     }
 }
