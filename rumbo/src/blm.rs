@@ -6,8 +6,10 @@ use crate::bbox::Bbox;
 // URL's
 const BLM_QUERY: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Management_Ownership_Dissolve/MapServer/0/query";
 const BLM_MAP: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Management_Ownership_Dissolve/MapServer/export";
-const ESRI_BASE: &str = "https://services.arcgisonline.com/arcgis/rest/services/World_Topo_Map/MapServer/export";
-const BLM_OWNERSHIP: &str = "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Ownership/MapServer/0/query";
+const ESRI_BASE: &str =
+    "https://services.arcgisonline.com/arcgis/rest/services/World_Topo_Map/MapServer/export";
+const BLM_OWNERSHIP: &str =
+    "https://gis.blm.gov/orarcgis/rest/services/Land_Status/BLM_OR_Ownership/MapServer/0/query";
 
 #[derive(Deserialize)]
 pub struct BlmInfo {
@@ -22,28 +24,31 @@ impl QueryResponse {
     pub fn land_info(&self) -> Option<LandInfo> {
         let feature = self.features.first()?;
 
-        let agency = feature.attributes
+        let agency = feature
+            .attributes
             .property_status
             .as_deref()
             .map(agency_name)
             .unwrap_or("Unknown")
             .to_string();
 
-        let origin = feature.attributes
+        let origin = feature
+            .attributes
             .federal_status
             .as_deref()
             .map(land_origin)
             .map(|s| s.to_string());
 
-        let place = feature.attributes
-            .juris_name.clone();
+        let place = feature.attributes.juris_name.clone();
 
-        let is_blm = feature.attributes
-            .property_status
-            .as_deref()
-            == Some("BLM");
+        let is_blm = feature.attributes.property_status.as_deref() == Some("BLM");
 
-        Some( LandInfo {agency, origin, place, is_blm} )
+        Some(LandInfo {
+            agency,
+            origin,
+            place,
+            is_blm,
+        })
     }
 }
 
@@ -71,13 +76,16 @@ pub async fn fetch_blm_count(client: &reqwest::Client) -> Result<BlmInfo, reqwes
     let params = [
         ("where", "PROPERTY_STATUS='BLM'"),
         ("returnCountOnly", "true"),
-        ("f", "json")
+        ("f", "json"),
     ];
 
-    client.get(BLM_QUERY)
+    client
+        .get(BLM_QUERY)
         .query(&params)
-        .send().await?
-        .json().await
+        .send()
+        .await?
+        .json()
+        .await
 }
 
 pub async fn fetch_blm_map(bbox: &Bbox, client: &reqwest::Client) -> Result<Bytes, reqwest::Error> {
@@ -94,13 +102,19 @@ pub async fn fetch_blm_map(bbox: &Bbox, client: &reqwest::Client) -> Result<Byte
         ("f", "image"),
     ];
 
-    client.get(BLM_MAP)
+    client
+        .get(BLM_MAP)
         .query(&params)
-        .send().await?
-        .bytes().await
+        .send()
+        .await?
+        .bytes()
+        .await
 }
 
-pub async fn fetch_base_map(bbox: &Bbox, client: &reqwest::Client) -> Result<Bytes, reqwest::Error> {
+pub async fn fetch_base_map(
+    bbox: &Bbox,
+    client: &reqwest::Client,
+) -> Result<Bytes, reqwest::Error> {
     let bounds = format!("{},{},{},{}", bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax);
     let params = [
         ("bbox", bounds.as_str()),
@@ -111,13 +125,20 @@ pub async fn fetch_base_map(bbox: &Bbox, client: &reqwest::Client) -> Result<Byt
         ("f", "image"),
     ];
 
-    client.get(ESRI_BASE)
+    client
+        .get(ESRI_BASE)
         .query(&params)
-        .send().await?
-        .bytes().await
+        .send()
+        .await?
+        .bytes()
+        .await
 }
 
-pub async fn fetch_ownership(client: &reqwest::Client, lon: f64, lat: f64) -> Result<QueryResponse, reqwest::Error> {
+pub async fn fetch_ownership(
+    client: &reqwest::Client,
+    lon: f64,
+    lat: f64,
+) -> Result<QueryResponse, reqwest::Error> {
     let coords = format!("{},{}", lon, lat);
     let params = [
         ("geometry", coords.as_str()),
@@ -129,10 +150,13 @@ pub async fn fetch_ownership(client: &reqwest::Client, lon: f64, lat: f64) -> Re
         ("f", "json"),
     ];
 
-    client.get(BLM_OWNERSHIP)
+    client
+        .get(BLM_OWNERSHIP)
         .query(&params)
-        .send().await?
-        .json().await
+        .send()
+        .await?
+        .json()
+        .await
 }
 
 fn agency_name(code: &str) -> &str {
@@ -168,7 +192,7 @@ fn land_origin(code: &str) -> &str {
 }
 
 // Tests
-#[cfg(test)] 
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -185,7 +209,7 @@ mod tests {
         assert_eq!(land_origin("IAF"), "Indian fee / trust lands");
         assert_eq!(land_origin("XYZ"), "XYZ");
     }
-    
+
     #[test]
     fn test_land_info_empty() {
         let empty_query = QueryResponse { features: vec![] };
@@ -196,13 +220,17 @@ mod tests {
 
     #[test]
     fn test_blm() {
-        let test_own = Ownership { 
+        let test_own = Ownership {
             property_status: Some("BLM".to_string()),
             federal_status: Some("PD".to_string()),
             juris_name: None,
         };
-        let test_feature = Feature { attributes: test_own };
-        let test_query = QueryResponse { features: vec![ test_feature ] };
+        let test_feature = Feature {
+            attributes: test_own,
+        };
+        let test_query = QueryResponse {
+            features: vec![test_feature],
+        };
 
         let info = test_query.land_info().unwrap();
 

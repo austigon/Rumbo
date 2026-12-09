@@ -1,12 +1,12 @@
 use axum::{
-    http::{StatusCode, header},
-    response::{IntoResponse, Html},
     extract::{Query, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse},
 };
 use serde::Deserialize;
 
 use crate::bbox::Bbox;
-use crate::blm::{fetch_blm_count, fetch_blm_map, fetch_base_map, fetch_ownership, LandInfo};
+use crate::blm::{LandInfo, fetch_base_map, fetch_blm_count, fetch_blm_map, fetch_ownership};
 
 #[derive(Deserialize)]
 pub struct Click {
@@ -14,12 +14,6 @@ pub struct Click {
     x: Option<f64>,
     #[serde(rename = "click.y")]
     y: Option<f64>,
-}
-
-#[derive(Deserialize)]
-pub struct Point {
-    lon: f64,
-    lat: f64,
 }
 
 // Lookup panel HTML
@@ -39,7 +33,8 @@ const RULES_HTML: &str = r#"
 const LOOKUP_FAILED_HTML: &str = r#"<section class="lookup"><p>Lookup unavailable right now. The map still works; try again shortly.</p></section>"#;
 
 fn found_html(lon: f64, lat: f64, agency: &str, place: &str, origin: &str, rules: &str) -> String {
-    format!(r#"
+    format!(
+        r#"
 <section class="lookup">
   <h2>{agency}</h2>
   <p class="coords">{lat:.5}, {lon:.5}</p>
@@ -49,51 +44,67 @@ fn found_html(lon: f64, lat: f64, agency: &str, place: &str, origin: &str, rules
   </dl>
   {rules}
   <p class="note">Location is approximate. Zoom in before clicking for a more precise lookup.</p>
-</section>"#)
+</section>"#
+    )
 }
 
 fn not_found_html(lon: f64, lat: f64) -> String {
-    format!(r#"<section class="lookup"><p>No land record found at {lat:.5}, {lon:.5}.</p></section>"#)
+    format!(
+        r#"<section class="lookup"><p>No land record found at {lat:.5}, {lon:.5}.</p></section>"#
+    )
 }
 
 pub async fn root() -> &'static str {
     "response"
 }
 
-pub async fn count_handler(State(client): State<reqwest::Client>) -> Result<String, (StatusCode, String)> {
-    let info = fetch_blm_count(&client).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+pub async fn count_handler(
+    State(client): State<reqwest::Client>,
+) -> Result<String, (StatusCode, String)> {
+    let info = fetch_blm_count(&client)
+        .await
+        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
     Ok(format!("BLM count: {}", info.count))
 }
 
-pub async fn map_handler(Query(params): Query<Bbox>, State(client): State<reqwest::Client>) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_blm_map(&params, &client).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+pub async fn map_handler(
+    Query(params): Query<Bbox>,
+    State(client): State<reqwest::Client>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_blm_map(&params, &client)
+        .await
+        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-pub async fn base_handler(Query(params): Query<Bbox>, State(client): State<reqwest::Client>) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let png = fetch_base_map(&params, &client).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
+pub async fn base_handler(
+    Query(params): Query<Bbox>,
+    State(client): State<reqwest::Client>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = fetch_base_map(&params, &client)
+        .await
+        .map_err(|err| (StatusCode::BAD_GATEWAY, format!("{err}")))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-pub async fn lookup_handler(Query(Point { lon, lat }): Query<Point>, State(client): State<reqwest::Client>) -> Result<String, (StatusCode, String)> {
-    let response = fetch_ownership(&client, lon, lat).await.map_err(|err| ( StatusCode::BAD_GATEWAY, format!("{err}") ))?;
-    Ok(format!("{:?}", response))
-}
-
-fn land_panel(lon: f64, lat: f64, info: Option<&LandInfo> ) -> String {
+fn land_panel(lon: f64, lat: f64, info: Option<&LandInfo>) -> String {
     match info {
         Some(info) => {
             let place = info.place.as_deref().unwrap_or("Unnamed");
             let origin = info.origin.as_deref().unwrap_or("Unknown");
             let rules = if info.is_blm { RULES_HTML } else { "" };
 
-            found_html( lon, lat, &info.agency, place, origin, rules)
-        },
+            found_html(lon, lat, &info.agency, place, origin, rules)
+        }
         None => not_found_html(lon, lat),
     }
 }
 
-pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>, State(client): State<reqwest::Client>) -> Html<String> {
+pub async fn map_page(
+    Query(bbox): Query<Bbox>,
+    Query(click): Query<Click>,
+    State(client): State<reqwest::Client>,
+) -> Html<String> {
     let (bbox, panel) = if let (Some(x), Some(y)) = (click.x, click.y) {
         let new_box = bbox.recenter(x, y);
         let (lon, lat) = new_box.center();
@@ -106,8 +117,7 @@ pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>, Stat
             }
         };
         (new_box, panel)
-    }
-    else {
+    } else {
         (bbox, String::new())
     };
 
@@ -119,9 +129,15 @@ pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>, Stat
     let zoom_in = bbox.zoom(0.5).to_query();
     let zoom_out = bbox.zoom(2.0).to_query();
 
-    let Bbox { xmin, ymin, xmax, ymax } = bbox;
+    let Bbox {
+        xmin,
+        ymin,
+        xmax,
+        ymax,
+    } = bbox;
 
-    Html(format!(r#"
+    Html(format!(
+        r#"
     <!DOCTYPE html>
     <html lang="en">
     <head>
@@ -171,5 +187,6 @@ pub async fn map_page(Query(bbox): Query<Bbox>, Query(click): Query<Click>, Stat
       <p class="credit">Base map: Esri and its data providers. Land status: Bureau of Land Management.</p>
     </body>
     </html>
-    "#))
+    "#
+    ))
 }
