@@ -66,6 +66,12 @@ impl Bbox {
             ymax: clicked_latitude + height / 2.0,
         }
     }
+    pub fn center(&self) -> (f64, f64) {
+        let center_x = self.xmin + ( (self.xmax - self.xmin) / 2.0 );
+        let center_y = self.ymin + ( (self.ymax - self.ymin) / 2.0 );
+
+        (center_x, center_y)
+    }
 
     pub fn to_query(&self) -> String {
         format!("xmin={}&amp;ymin={}&amp;xmax={}&amp;ymax={}",
@@ -140,6 +146,12 @@ mod tests {
         assert!(close_enough(test_box.ymax, 15.0));
         
     }
-    
 
+    #[test]
+    fn test_center() {
+        let orig_box = Bbox { xmin: 0.0, ymin: 0.0, xmax: 10.0, ymax: 10.0 };
+        
+        assert!(close_enough(orig_box.center().0, 5.0));
+        assert!(close_enough(orig_box.center().1, 5.0));
+    }
 }

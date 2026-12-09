@@ -18,6 +18,34 @@ pub struct BlmInfo {
 pub struct QueryResponse {
     features: Vec<Feature>,
 }
+impl QueryResponse {
+    pub fn land_info(&self) -> Option<LandInfo> {
+        let feature = self.features.first()?;
+
+        let agency = feature.attributes
+            .property_status
+            .as_deref()
+            .map(agency_name)
+            .unwrap_or("Unknown")
+            .to_string();
+
+        let origin = feature.attributes
+            .federal_status
+            .as_deref()
+            .map(land_origin)
+            .map(|s| s.to_string());
+
+        let place = feature.attributes
+            .juris_name.clone();
+
+        let is_blm = feature.attributes
+            .property_status
+            .as_deref()
+            == Some("BLM");
+
+        Some( LandInfo {agency, origin, place, is_blm} )
+    }
+}
 
 #[derive(Deserialize, Debug)]
 struct Feature {
@@ -30,6 +58,13 @@ struct Ownership {
     property_status: Option<String>,
     federal_status: Option<String>,
     juris_name: Option<String>,
+}
+
+pub struct LandInfo {
+    pub agency: String,
+    pub origin: Option<String>,
+    pub place: Option<String>,
+    pub is_blm: bool,
 }
 
 pub async fn fetch_blm_count(client: &reqwest::Client) -> Result<BlmInfo, reqwest::Error> {
@@ -149,5 +184,31 @@ mod tests {
         assert_eq!(land_origin("IAT"), "Indian fee / trust lands");
         assert_eq!(land_origin("IAF"), "Indian fee / trust lands");
         assert_eq!(land_origin("XYZ"), "XYZ");
+    }
+    
+    #[test]
+    fn test_land_info_empty() {
+        let empty_query = QueryResponse { features: vec![] };
+        let info = empty_query.land_info();
+
+        assert!(info.is_none());
+    }
+
+    #[test]
+    fn test_blm() {
+        let test_own = Ownership { 
+            property_status: Some("BLM".to_string()),
+            federal_status: Some("PD".to_string()),
+            juris_name: None,
+        };
+        let test_feature = Feature { attributes: test_own };
+        let test_query = QueryResponse { features: vec![ test_feature ] };
+
+        let info = test_query.land_info().unwrap();
+
+        assert!(info.is_blm);
+        assert_eq!(info.agency, "Bureau of Land Management");
+        assert_eq!(info.origin, Some("Original public domain".to_string()));
+        assert_eq!(info.place, None);
     }
 }
